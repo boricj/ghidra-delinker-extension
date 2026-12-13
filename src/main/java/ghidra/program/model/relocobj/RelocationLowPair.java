@@ -31,8 +31,6 @@ public class RelocationLowPair implements Relocation {
 		this.bitmask = bitmask;
 		this.addend = addend;
 		this.relocationHi = relocationHi;
-
-		relocationHi.addRelocationLo(this);
 	}
 
 	@Override

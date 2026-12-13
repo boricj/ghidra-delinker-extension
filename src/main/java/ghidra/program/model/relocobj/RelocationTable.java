@@ -13,6 +13,7 @@
  */
 package ghidra.program.model.relocobj;
 
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -72,6 +73,10 @@ public class RelocationTable {
 	}
 
 	public Iterator<Relocation> getRelocations(AddressSetView iteratorAddressSet) {
+		if (iteratorAddressSet.isEmpty()) {
+			return Collections.emptyIterator();
+		}
+
 		Address cursor;
 
 		synchronized (relocations) {

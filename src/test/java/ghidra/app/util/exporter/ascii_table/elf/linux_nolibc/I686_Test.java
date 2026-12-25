@@ -13,11 +13,10 @@
  */
 package ghidra.app.util.exporter.ascii_table.elf.linux_nolibc;
 
+import static net.boricj.bft.elf.ElfSection.SHN_UNDEF;
 import static net.boricj.bft.elf.constants.ElfClass.ELFCLASS32;
 import static net.boricj.bft.elf.constants.ElfData.ELFDATA2LSB;
 import static net.boricj.bft.elf.constants.ElfMachine.EM_386;
-import static net.boricj.bft.elf.constants.ElfType.ET_REL;
-import static net.boricj.bft.elf.ElfSection.SHN_UNDEF;
 import static net.boricj.bft.elf.constants.ElfSectionNames._DATA;
 import static net.boricj.bft.elf.constants.ElfSectionNames._REL;
 import static net.boricj.bft.elf.constants.ElfSectionNames._RODATA;
@@ -30,21 +29,39 @@ import static net.boricj.bft.elf.constants.ElfSymbolType.STT_NOTYPE;
 import static net.boricj.bft.elf.constants.ElfSymbolType.STT_OBJECT;
 import static net.boricj.bft.elf.constants.ElfSymbolType.STT_SECTION;
 import static net.boricj.bft.elf.constants.ElfSymbolVisibility.STV_DEFAULT;
+import static net.boricj.bft.elf.constants.ElfType.ET_REL;
 import static net.boricj.bft.elf.machines.i386.ElfRelocationType_i386.R_386_32;
 import static net.boricj.bft.elf.machines.i386.ElfRelocationType_i386.R_386_PC32;
-
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
-import static org.junit.Assert.assertEquals;
 
 import java.io.File;
 import java.io.FileInputStream;
+import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.junit.Test;
 
 import ghidra.DelinkerIntegrationTest;
+import ghidra.app.util.DomainObjectService;
+import ghidra.app.util.Option;
 import ghidra.app.util.exporter.ElfRelocatableObjectExporter;
+import ghidra.app.util.exporter.elf.debug.DwarfSemanticAnalyzer;
+import ghidra.framework.model.DomainObject;
+import ghidra.program.model.address.AddressFactory;
 import ghidra.program.model.address.AddressSetView;
+import net.boricj.bft.dwarf.DwarfFile;
+import net.boricj.bft.dwarf.constants.DwarfAttributeName;
+import net.boricj.bft.dwarf.constants.DwarfTag;
+import net.boricj.bft.dwarf.model.DwarfCompilationUnit;
+import net.boricj.bft.dwarf.model.DwarfDie;
+import net.boricj.bft.dwarf.model.DwarfDieAttribute;
+import net.boricj.bft.dwarf.model.DwarfReferenceValue;
+import net.boricj.bft.dwarf.model.DwarfStringReferenceValue;
+import net.boricj.bft.dwarf.model.DwarfStringValue;
+import net.boricj.bft.dwarf.model.DwarfUnsignedValue;
 import net.boricj.bft.elf.ElfFile;
 import net.boricj.bft.elf.ElfHeader;
 import net.boricj.bft.elf.ElfSectionTable;
@@ -314,5 +331,270 @@ public class I686_Test extends DelinkerIntegrationTest {
 
 		// .rodata bytes.
 		assertSectionBytes(expected_rodata, actual_rodata);
+	}
+
+	@Test
+	public void testExport_main_o_withDwarfSections() throws Exception {
+		AddressFactory af = getProgram().getAddressFactory();
+		AddressSetView set = af.getAddressSet(af.getAddress("08049000"), af.getAddress("0804924d"))	// .text
+				.union(af.getAddressSet(af.getAddress("0804b000"), af.getAddress("0804b003"))) 	// .data
+				.union(af.getAddressSet(af.getAddress("0804a000"), af.getAddress("0804a053"))); 	// .rodata
+
+		ElfRelocatableObjectExporter exporter = new ElfRelocatableObjectExporter();
+		List<Option> options = exporter.getOptions(new DomainObjectService() {
+			@Override
+			public DomainObject getDomainObject() {
+				try {
+					return getProgram();
+				}
+				catch (Exception e) {
+					throw new RuntimeException(e);
+				}
+			}
+		});
+		for (Option option : options) {
+			if (option.getName().equals("Generate debug sections")) {
+				option.setValue(true);
+			}
+		}
+
+		File exportedFile = exportObjectFile(set, exporter, options);
+		ElfFile exported = new ElfFile.Parser(new FileInputStream(exportedFile)).parse();
+
+		var exportedSections = exported.getSections();
+		byte[] debugAbbrev = findSectionByName(exportedSections, ".debug_abbrev", ElfProgBits.class).getBytes();
+		byte[] debugInfo = findSectionByName(exportedSections, ".debug_info", ElfProgBits.class).getBytes();
+		byte[] debugStr = findSectionByName(exportedSections, ".debug_str", ElfProgBits.class).getBytes();
+
+		assertTrue(debugAbbrev.length > 0);
+		assertTrue(debugInfo.length > 0);
+		assertTrue(debugStr.length > 0);
+
+		DwarfFile dwarf = new DwarfFile.Parser(ByteOrder.LITTLE_ENDIAN, debugAbbrev, debugInfo)
+				.setDebugStr(debugStr)
+				.parse();
+		assertTrue(!dwarf.getDebugInfo().getCompilationUnits().isEmpty());
+		assertArrayTypeEncoding(dwarf, "s_ascii_properties", "ascii_property", 10);
+
+		// Phase 1: Semantic analysis and gap detection
+		// Parse reference main.o DWARF
+		ElfFile referenceElf = new ElfFile.Parser(new FileInputStream(main_file)).parse();
+		byte[] refDebugAbbrev = ((ElfProgBits) referenceElf.getSections()
+				.stream()
+				.filter(s -> s != null && s.getName().equals(".debug_abbrev"))
+				.findFirst()
+				.orElse(null))
+						.getBytes();
+		byte[] refDebugInfo = ((ElfProgBits) referenceElf.getSections()
+				.stream()
+				.filter(s -> s != null && s.getName().equals(".debug_info"))
+				.findFirst()
+				.orElse(null))
+						.getBytes();
+		byte[] refDebugStr = ((ElfProgBits) referenceElf.getSections()
+				.stream()
+				.filter(s -> s != null && s.getName().equals(".debug_str"))
+				.findFirst()
+				.orElse(null))
+						.getBytes();
+
+		DwarfFile referenceDwarf =
+			new DwarfFile.Parser(ByteOrder.LITTLE_ENDIAN, refDebugAbbrev, refDebugInfo)
+					.setDebugStr(refDebugStr)
+					.parse();
+
+		// Run semantic analysis
+		DwarfSemanticAnalyzer refAnalyzer = new DwarfSemanticAnalyzer(referenceDwarf);
+		DwarfSemanticAnalyzer genAnalyzer = new DwarfSemanticAnalyzer(dwarf);
+
+		// Generate gap report
+		String gapReport = DwarfSemanticAnalyzer.compareSemantics(refAnalyzer, genAnalyzer);
+		assertFalse(gapReport.contains("has type in reference but NOT in generated"));
+		assertFalse(gapReport.contains("parameter"));
+		assertTrue(!genAnalyzer.getGlobals().isEmpty());
+		assertTrue(genAnalyzer.getGlobals()
+				.values()
+				.stream()
+				.filter(summary -> summary.hasTypeAttribute())
+				.count() > 0);
+		assertTrue(!genAnalyzer.getFunctions().isEmpty());
+		assertTrue(genAnalyzer.getFunctions()
+				.values()
+				.stream()
+				.filter(summary -> summary.hasTypeAttribute())
+				.count() > 0);
+		assertTrue(genAnalyzer.getFunctions()
+				.values()
+				.stream()
+				.allMatch(summary -> {
+					long parameterCount = summary.children()
+							.stream()
+							.filter(child -> child.tag() == DwarfTag.DW_TAG_formal_parameter)
+							.count();
+					long typedParameterCount = summary.children()
+							.stream()
+							.filter(child -> child.tag() == DwarfTag.DW_TAG_formal_parameter)
+							.filter(child -> child.hasTypeAttribute())
+							.count();
+					return parameterCount == typedParameterCount;
+				}));
+		DwarfSemanticAnalyzer.DIESummary isalnumSummary = genAnalyzer.getFunctions().get("isalnum");
+		assertTrue("Missing external function DIE for isalnum", isalnumSummary != null);
+		assertTrue("isalnum return type missing", isalnumSummary.hasTypeAttribute());
+		long isalnumParamCount = isalnumSummary.children()
+				.stream()
+				.filter(child -> child.tag() == DwarfTag.DW_TAG_formal_parameter)
+				.count();
+		long isalnumTypedParamCount = isalnumSummary.children()
+				.stream()
+				.filter(child -> child.tag() == DwarfTag.DW_TAG_formal_parameter)
+				.filter(child -> child.hasTypeAttribute())
+				.count();
+		assertTrue("isalnum parameter count mismatch", isalnumParamCount == 1);
+		assertTrue("isalnum parameter type missing", isalnumTypedParamCount == 1);
+		assertTrue(!genAnalyzer.getTypes().isEmpty());
+
+		System.out.println("=== DWARF Semantic Gap Analysis (I386) ===");
+		System.out.println(gapReport);
+		System.out.println("\n=== Generated DWARF Analysis ===");
+		System.out.println(genAnalyzer.diagnosticReport());
+		System.out.println("\n=== Reference DWARF Analysis ===");
+		System.out.println(refAnalyzer.diagnosticReport());
+	}
+
+	private static void assertArrayTypeEncoding(DwarfFile dwarf, String globalName,
+			String elementStructName, int expectedCount) {
+		DwarfDie variableDie = findNamedDie(dwarf, DwarfTag.DW_TAG_variable, globalName);
+		assertTrue("Missing variable DIE for " + globalName, variableDie != null);
+
+		DwarfReferenceValue arrayRef =
+			(DwarfReferenceValue) getAttributeValue(variableDie, DwarfAttributeName.DW_AT_type);
+		assertTrue("Variable type reference missing for " + globalName, arrayRef != null);
+
+		DwarfDie arrayDie = findDieByReferenceOffset(dwarf, arrayRef.offset());
+		assertTrue("Missing array DIE for " + globalName, arrayDie != null);
+		assertTrue("Expected array type DIE for " + globalName,
+			arrayDie.getTag() == DwarfTag.DW_TAG_array_type);
+
+		List<Long> arrayExtents = getArrayExtents(arrayDie);
+		assertTrue("Unexpected array dimension count for " + globalName,
+			arrayExtents.size() == 1);
+		assertTrue("Unexpected array extent for " + globalName,
+			arrayExtents.get(0) == expectedCount);
+
+		DwarfReferenceValue elementRef =
+			(DwarfReferenceValue) getAttributeValue(arrayDie, DwarfAttributeName.DW_AT_type);
+		assertTrue("Array element type missing for " + globalName, elementRef != null);
+
+		DwarfDie elementDie = findDieByReferenceOffset(dwarf, elementRef.offset());
+		assertTrue("Missing element type DIE for " + globalName, elementDie != null);
+		assertTrue("Expected struct element type for " + globalName,
+			elementDie.getTag() == DwarfTag.DW_TAG_structure_type);
+		assertTrue("Unexpected array element struct name for " + globalName,
+			elementStructName.equals(getNameValue(elementDie)));
+	}
+
+	private static DwarfDie findNamedDie(DwarfFile dwarf, DwarfTag tag, String name) {
+		for (DwarfCompilationUnit cu : dwarf.getDebugInfo().getCompilationUnits()) {
+			if (cu.getDies().isEmpty()) {
+				continue;
+			}
+			DwarfDie root = cu.getDies().get(0);
+			DwarfDie found = findNamedDieRecursive(root, tag, name);
+			if (found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	private static DwarfDie findNamedDieRecursive(DwarfDie die, DwarfTag tag, String name) {
+		if (die.getTag() == tag && name.equals(getNameValue(die))) {
+			return die;
+		}
+		for (DwarfDie child : die.getChildren()) {
+			DwarfDie found = findNamedDieRecursive(child, tag, name);
+			if (found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	private static DwarfDie findDieByOffset(DwarfFile dwarf, long offset) {
+		for (DwarfCompilationUnit cu : dwarf.getDebugInfo().getCompilationUnits()) {
+			if (cu.getDies().isEmpty()) {
+				continue;
+			}
+			DwarfDie found = findDieByOffsetRecursive(cu.getDies().get(0), offset);
+			if (found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	private static DwarfDie findDieByReferenceOffset(DwarfFile dwarf, long referenceOffset) {
+		DwarfDie die = findDieByOffset(dwarf, referenceOffset);
+		if (die != null) {
+			return die;
+		}
+
+		// Writer/reader conventions may differ on whether the CU length prefix is included.
+		if (referenceOffset >= Integer.BYTES) {
+			die = findDieByOffset(dwarf, referenceOffset - Integer.BYTES);
+			if (die != null) {
+				return die;
+			}
+		}
+
+		return findDieByOffset(dwarf, referenceOffset + Integer.BYTES);
+	}
+
+	private static DwarfDie findDieByOffsetRecursive(DwarfDie die, long offset) {
+		if (die.getOffset() == offset) {
+			return die;
+		}
+		for (DwarfDie child : die.getChildren()) {
+			DwarfDie found = findDieByOffsetRecursive(child, offset);
+			if (found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	private static Object getAttributeValue(DwarfDie die, DwarfAttributeName attributeName) {
+		for (DwarfDieAttribute attribute : die.getAttributes()) {
+			if (attribute.attributeName() == attributeName) {
+				return attribute.value();
+			}
+		}
+		return null;
+	}
+
+	private static List<Long> getArrayExtents(DwarfDie arrayDie) {
+		List<Long> extents = new ArrayList<>();
+		for (DwarfDie child : arrayDie.getChildren()) {
+			if (child.getTag() != DwarfTag.DW_TAG_subrange_type) {
+				continue;
+			}
+			DwarfUnsignedValue upperBound =
+				(DwarfUnsignedValue) getAttributeValue(child, DwarfAttributeName.DW_AT_upper_bound);
+			assertTrue("Subrange upper bound missing", upperBound != null);
+			extents.add(upperBound.value() + 1);
+		}
+		return extents;
+	}
+
+	private static String getNameValue(DwarfDie die) {
+		Object name = getAttributeValue(die, DwarfAttributeName.DW_AT_name);
+		if (name instanceof DwarfStringReferenceValue referenceValue) {
+			return referenceValue.value();
+		}
+		if (name instanceof DwarfStringValue stringValue) {
+			return stringValue.value();
+		}
+		return name != null ? name.toString() : null;
 	}
 }

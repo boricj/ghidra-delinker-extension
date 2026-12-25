@@ -43,6 +43,8 @@ import ghidra.app.util.Option;
 import ghidra.app.util.OptionUtils;
 import ghidra.app.util.ProgramUtil;
 import ghidra.app.util.SymbolPreference;
+import ghidra.app.util.exporter.elf.debug.ElfDebugSectionProvider;
+import ghidra.app.util.exporter.elf.debug.SemanticProjectionDebugSectionProvider;
 import ghidra.app.util.exporter.elf.relocs.ElfRelocationTableBuilder;
 import ghidra.app.util.predicates.relocations.TrimSuperfluousRelativePC;
 import ghidra.app.util.predicates.visibility.IsSymbolDynamic;
@@ -103,6 +105,7 @@ public class ElfRelocatableObjectExporter extends Exporter {
 	private boolean isSymbolInsideFunctionLocal;
 	private String patternSymbolNameLocal;
 	private boolean generateRelocationTables;
+	private boolean generateDebugSections;
 	private ElfSectionType relocationTableFormat;
 	private boolean trimSuperfluousRelativePC;
 
@@ -129,6 +132,7 @@ public class ElfRelocatableObjectExporter extends Exporter {
 	private static final String OPTION_GROUP_SYMBOLS = "Symbols";
 	private static final String OPTION_GROUP_SYMBOL_VISIBILITY = "Symbol visibility";
 	private static final String OPTION_GROUP_RELOCATIONS = "Relocations";
+	private static final String OPTION_GROUP_DEBUG = "Debug info";
 
 	private static final String OPTION_ELF_MACHINE = "ELF machine";
 	private static final String OPTION_ELF_CLASS = "ELF class";
@@ -142,6 +146,7 @@ public class ElfRelocatableObjectExporter extends Exporter {
 		"Give symbols inside functions local visibility";
 	private static final String OPTION_VIS_PATTERN = "Regular expression for local symbol names";
 	private static final String OPTION_GEN_REL = "Generate relocation tables";
+	private static final String OPTION_GEN_DEBUG = "Generate debug sections";
 	private static final String OPTION_REL_FMT = "Relocation table format";
 	private static final String OPTION_TRIM_SUPERFLUOUS_RELATIVEPC =
 		"Trim superfluous PC-relative relocations";
@@ -290,6 +295,7 @@ public class ElfRelocatableObjectExporter extends Exporter {
 			new EnumDropDownOption<>(OPTION_GROUP_SYMBOLS, OPTION_PREF_SYMNAME,
 				SymbolPreference.class, DEFAULT_SYMBOL_PREFERENCE),
 			new Option(OPTION_GROUP_RELOCATIONS, OPTION_GEN_REL, true),
+			new Option(OPTION_GROUP_DEBUG, OPTION_GEN_DEBUG, false),
 			new DropDownOption<ElfSectionType>(OPTION_GROUP_RELOCATIONS, OPTION_REL_FMT,
 				ELF_RELOCATION_TABLE_TYPES, ElfSectionType.class,
 				autodetectElfRelocationTableFormat(program)),
@@ -317,6 +323,7 @@ public class ElfRelocatableObjectExporter extends Exporter {
 		symbolNamePreference =
 			OptionUtils.getOption(OPTION_PREF_SYMNAME, options, DEFAULT_SYMBOL_PREFERENCE);
 		generateRelocationTables = OptionUtils.getOption(OPTION_GEN_REL, options, true);
+		generateDebugSections = OptionUtils.getOption(OPTION_GEN_DEBUG, options, false);
 		relocationTableFormat =
 			OptionUtils.getOption(OPTION_REL_FMT, options, ElfSectionType.SHT_NULL);
 		trimSuperfluousRelativePC =
@@ -569,6 +576,10 @@ public class ElfRelocatableObjectExporter extends Exporter {
 			addSectionComment();
 		}
 
+		if (generateDebugSections) {
+			addDebugSections(taskMonitor);
+		}
+
 		if (generateSectionNamesStringTable) {
 			taskMonitor.setMessage("Generating section names string table...");
 			addSectionNameStringTable();
@@ -582,6 +593,27 @@ public class ElfRelocatableObjectExporter extends Exporter {
 		}
 
 		return true;
+	}
+
+	private void addDebugSections(TaskMonitor taskMonitor) throws IOException {
+		taskMonitor.setMessage("Generating debug sections...");
+
+		List<ElfDebugSectionProvider> providers =
+			ClassSearcher.getInstances(ElfDebugSectionProvider.class)
+					.stream()
+					.filter(provider -> provider.canGenerate(elf, program))
+					.toList();
+
+		if (providers.isEmpty()) {
+			log.appendMsg(
+				"Debug section generation requested but no extension provider was discovered; using built-in semantic projection provider.");
+			providers = List.of(new SemanticProjectionDebugSectionProvider());
+		}
+
+		for (ElfDebugSectionProvider provider : providers) {
+			provider.addDebugSections(elf, program, fileSet, symbolNamePreference, taskMonitor,
+				log);
+		}
 	}
 
 	private void initializeRelocationPredicate() {

@@ -1,0 +1,459 @@
+/*
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ * 
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ * 
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package ghidra.app.util.exporter.asciitable.elf_linux_freestanding;
+
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertFalse;
+
+import java.util.ArrayList;
+import java.io.File;
+import java.io.FileInputStream;
+import java.nio.ByteOrder;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.Test;
+
+import ghidra.DelinkerIntegrationTest;
+import ghidra.app.util.DomainObjectService;
+import ghidra.app.util.Option;
+import ghidra.app.util.exporter.ElfRelocatableObjectExporter;
+import ghidra.app.util.exporter.elf.debug.DwarfSemanticAnalyzer;
+import ghidra.framework.model.DomainObject;
+import ghidra.program.model.address.AddressFactory;
+import ghidra.program.model.address.AddressSetView;
+import net.boricj.bft.dwarf.DwarfFile;
+import net.boricj.bft.dwarf.constants.DwarfAttributeName;
+import net.boricj.bft.dwarf.constants.DwarfTag;
+import net.boricj.bft.dwarf.model.DwarfCompilationUnit;
+import net.boricj.bft.dwarf.model.DwarfDie;
+import net.boricj.bft.dwarf.model.DwarfDieAttribute;
+import net.boricj.bft.dwarf.model.DwarfReferenceValue;
+import net.boricj.bft.dwarf.model.DwarfStringReferenceValue;
+import net.boricj.bft.dwarf.model.DwarfStringValue;
+import net.boricj.bft.dwarf.model.DwarfUnsignedValue;
+import net.boricj.bft.elf.ElfFile;
+import net.boricj.bft.elf.machines.i386.ElfRelocationType_i386;
+import net.boricj.bft.elf.sections.ElfProgBits;
+
+public class ELF_I386_ascii_table_Test extends DelinkerIntegrationTest {
+	private static final File mainFile =
+		new File("src/test/resources/ascii-table/reference/elf_linux_freestanding/i386/main.o");
+
+	private static final File ctypeFile =
+		new File("src/test/resources/ascii-table/reference/elf_linux_freestanding/i386/ctype.o");
+
+	@Override
+	protected String getProgramName() {
+		return "src/test/resources/ascii-table/reference/elf_linux_freestanding/i386/ascii-table.elf.gzf";
+	}
+
+	@Test
+	public void testExport_main_o() throws Exception {
+		AddressFactory af = getProgram().getAddressFactory();
+		AddressSetView set = af.getAddressSet(af.getAddress("08049000"), af.getAddress("0804924d"))	// .text
+				.union(af.getAddressSet(af.getAddress("0804b000"), af.getAddress("0804b003")))	 	// .data
+				.union(af.getAddressSet(af.getAddress("0804a000"), af.getAddress("0804a053"))); 	// .rodata
+		File exportedFile = exportObjectFile(set, new ElfRelocatableObjectExporter(), null);
+
+		Map<Integer, byte[]> text_patches = Map.ofEntries(
+			Map.entry(0x8a, new byte[] { 0x3e, 0x01, 0x00, 0x00 }),
+			Map.entry(0xd5, new byte[] { -65, -1, -1, -1 }),
+			Map.entry(0x151, new byte[] { -90, -1, -1, -1 }),
+			Map.entry(0x163, new byte[] { 0x67, -24, -4, -1, -1, -1 }),
+			Map.entry(0x21e, new byte[] { 0x1d, -1, -1, -1 }));
+
+		ElfObjectFile mainObjectFile = new ElfObjectFile(mainFile);
+		ElfObjectFile exported = new ElfObjectFile(exportedFile);
+
+		mainObjectFile.compareSectionBytes(".text", exported, ".text", text_patches);
+		mainObjectFile.compareSectionBytes(".rodata", exported, ".rodata");
+		mainObjectFile.compareSectionSizes(".rel.rodata", exported, ".rel.rodata");
+
+		exported.hasSymbolAtAddress(".symtab", "sys_getpid", ".text", 0x00000000);
+		exported.hasSymbolAtAddress(".symtab", "sys_kill", ".text", 0x00000008);
+		exported.hasSymbolAtAddress(".symtab", "sys_write", ".text", 0x00000016);
+		exported.hasSymbolAtAddress(".symtab", "_nolibc_memcpy_up", ".text", 0x0000002a);
+		exported.hasSymbolAtAddress(".symtab", "fileno", ".text", 0x0000004a);
+		exported.hasSymbolAtAddress(".symtab", "_start", ".text", 0x00000061);
+		exported.hasSymbolAtAddress(".symtab", "write", ".text", 0x00000098);
+		exported.hasSymbolAtAddress(".symtab", "fputc", ".text", 0x000000bc);
+		exported.hasSymbolAtAddress(".symtab", "putchar", ".text", 0x000000f0);
+		exported.hasSymbolAtAddress(".symtab", "print_number", ".text", 0x000000fb);
+		exported.hasSymbolAtAddress(".symtab", "print_ascii_entry", ".text", 0x0000013f);
+		exported.hasSymbolAtAddress(".symtab", "main", ".text", 0x000001cc);
+		exported.hasSymbolAtAddress(".symtab", "s_ascii_properties", ".rodata", 0x00000000);
+		exported.hasSymbolAtAddress(".symtab", "NUM_ASCII_PROPERTIES", ".rodata", 0x00000050);
+		exported.hasSymbolAtAddress(".symtab", "COLUMNS", ".data", 0x00000000);
+
+		exported.hasUndefinedSymbol(".symtab", "_auxv");
+		exported.hasUndefinedSymbol(".symtab", "environ");
+		exported.hasUndefinedSymbol(".symtab", "errno");
+		exported.hasUndefinedSymbol(".symtab", "isalnum");
+		exported.hasUndefinedSymbol(".symtab", "isalpha");
+		exported.hasUndefinedSymbol(".symtab", "iscntrl");
+		exported.hasUndefinedSymbol(".symtab", "isdigit");
+		exported.hasUndefinedSymbol(".symtab", "isgraph");
+		exported.hasUndefinedSymbol(".symtab", "islower");
+		exported.hasUndefinedSymbol(".symtab", "isprint");
+		exported.hasUndefinedSymbol(".symtab", "ispunct");
+		exported.hasUndefinedSymbol(".symtab", "isspace");
+		exported.hasUndefinedSymbol(".symtab", "isupper");
+
+		exported.hasRelocationAtAddress(".rel.text", 0x00000053,
+			ElfRelocationType_i386.R_386_32, "errno");
+		exported.hasRelocationAtAddress(".rel.text", 0x0000006a,
+			ElfRelocationType_i386.R_386_32, "environ");
+		exported.hasRelocationAtAddress(".rel.text", 0x0000007c,
+			ElfRelocationType_i386.R_386_32, "_auxv");
+		exported.hasRelocationAtAddress(".rel.text", 0x000000b1,
+			ElfRelocationType_i386.R_386_32, "errno");
+		exported.hasRelocationAtAddress(".rel.text", 0x00000165,
+			ElfRelocationType_i386.R_386_PC32, "isgraph");
+		exported.hasRelocationAtAddress(".rel.text", 0x000001fa,
+			ElfRelocationType_i386.R_386_32, "COLUMNS");
+		exported.hasRelocationAtAddress(".rel.text", 0x00000215,
+			ElfRelocationType_i386.R_386_32, "s_ascii_properties");
+		exported.hasRelocationAtAddress(".rel.text", 0x00000224,
+			ElfRelocationType_i386.R_386_32, "COLUMNS");
+
+		exported.hasRelocationAtAddress(".rel.rodata", 0x00000000,
+			ElfRelocationType_i386.R_386_32, "isgraph");
+		exported.hasRelocationAtAddress(".rel.rodata", 0x00000008,
+			ElfRelocationType_i386.R_386_32, "isprint");
+		exported.hasRelocationAtAddress(".rel.rodata", 0x00000010,
+			ElfRelocationType_i386.R_386_32, "iscntrl");
+		exported.hasRelocationAtAddress(".rel.rodata", 0x00000018,
+			ElfRelocationType_i386.R_386_32, "isspace");
+		exported.hasRelocationAtAddress(".rel.rodata", 0x00000020,
+			ElfRelocationType_i386.R_386_32, "ispunct");
+		exported.hasRelocationAtAddress(".rel.rodata", 0x00000028,
+			ElfRelocationType_i386.R_386_32, "isalnum");
+		exported.hasRelocationAtAddress(".rel.rodata", 0x00000030,
+			ElfRelocationType_i386.R_386_32, "isalpha");
+		exported.hasRelocationAtAddress(".rel.rodata", 0x00000038,
+			ElfRelocationType_i386.R_386_32, "isdigit");
+		exported.hasRelocationAtAddress(".rel.rodata", 0x00000040,
+			ElfRelocationType_i386.R_386_32, "isupper");
+		exported.hasRelocationAtAddress(".rel.rodata", 0x00000048,
+			ElfRelocationType_i386.R_386_32, "islower");
+	}
+
+	@Test
+	public void testExport_ctype_o() throws Exception {
+		AddressFactory af = getProgram().getAddressFactory();
+		AddressSetView set = af.getAddressSet(af.getAddress("0804924e"), af.getAddress("0804938e"))	// .text
+				.union(af.getAddressSet(af.getAddress("0804a060"), af.getAddress("0804a160"))); 	// .rodata
+		File exportedFile = exportObjectFile(set, new ElfRelocatableObjectExporter(), null);
+
+		ElfObjectFile ctypeObjectFile = new ElfObjectFile(ctypeFile);
+		ElfObjectFile exported = new ElfObjectFile(exportedFile);
+
+		ctypeObjectFile.compareSectionBytes(".text", exported, ".text");
+		ctypeObjectFile.compareSectionSizes(".rel.text", exported, ".rel.text");
+		ctypeObjectFile.compareSectionBytes(".rodata", exported, ".rodata");
+
+		exported.hasSymbolAtAddress(".symtab", "isalnum", ".text", 0x00000000);
+		exported.hasSymbolAtAddress(".symtab", "isalpha", ".text", 0x0000001d);
+		exported.hasSymbolAtAddress(".symtab", "iscntrl", ".text", 0x0000003a);
+		exported.hasSymbolAtAddress(".symtab", "isdigit", ".text", 0x00000057);
+		exported.hasSymbolAtAddress(".symtab", "isgraph", ".text", 0x00000074);
+		exported.hasSymbolAtAddress(".symtab", "islower", ".text", 0x00000091);
+		exported.hasSymbolAtAddress(".symtab", "isprint", ".text", 0x000000ae);
+		exported.hasSymbolAtAddress(".symtab", "ispunct", ".text", 0x000000cd);
+		exported.hasSymbolAtAddress(".symtab", "isspace", ".text", 0x000000ea);
+		exported.hasSymbolAtAddress(".symtab", "isupper", ".text", 0x00000107);
+		exported.hasSymbolAtAddress(".symtab", "isxdigit", ".text", 0x00000124);
+		exported.hasSymbolAtAddress(".symtab", "_ctype_", ".rodata", 0x00000000);
+
+		exported.hasRelocationAtAddress(".rel.text", 0x0000000f,
+			ElfRelocationType_i386.R_386_32, "_ctype_");
+		exported.hasRelocationAtAddress(".rel.text", 0x0000002c,
+			ElfRelocationType_i386.R_386_32, "_ctype_");
+		exported.hasRelocationAtAddress(".rel.text", 0x00000049,
+			ElfRelocationType_i386.R_386_32, "_ctype_");
+		exported.hasRelocationAtAddress(".rel.text", 0x00000066,
+			ElfRelocationType_i386.R_386_32, "_ctype_");
+		exported.hasRelocationAtAddress(".rel.text", 0x00000083,
+			ElfRelocationType_i386.R_386_32, "_ctype_");
+		exported.hasRelocationAtAddress(".rel.text", 0x000000a0,
+			ElfRelocationType_i386.R_386_32, "_ctype_");
+		exported.hasRelocationAtAddress(".rel.text", 0x000000bd,
+			ElfRelocationType_i386.R_386_32, "_ctype_");
+		exported.hasRelocationAtAddress(".rel.text", 0x000000dc,
+			ElfRelocationType_i386.R_386_32, "_ctype_");
+		exported.hasRelocationAtAddress(".rel.text", 0x000000f9,
+			ElfRelocationType_i386.R_386_32, "_ctype_");
+		exported.hasRelocationAtAddress(".rel.text", 0x00000116,
+			ElfRelocationType_i386.R_386_32, "_ctype_");
+		exported.hasRelocationAtAddress(".rel.text", 0x00000133,
+			ElfRelocationType_i386.R_386_32, "_ctype_");
+	}
+
+	@Test
+	public void testExport_main_o_withDwarfSections() throws Exception {
+		AddressFactory af = getProgram().getAddressFactory();
+		AddressSetView set = af.getAddressSet(af.getAddress("08049000"), af.getAddress("0804924d"))	// .text
+				.union(af.getAddressSet(af.getAddress("0804b000"), af.getAddress("0804b003"))) 	// .data
+				.union(af.getAddressSet(af.getAddress("0804a000"), af.getAddress("0804a053"))); 	// .rodata
+
+		ElfRelocatableObjectExporter exporter = new ElfRelocatableObjectExporter();
+		List<Option> options = exporter.getOptions(new DomainObjectService() {
+			@Override
+			public DomainObject getDomainObject() {
+				try {
+					return getProgram();
+				}
+				catch (Exception e) {
+					throw new RuntimeException(e);
+				}
+			}
+		});
+		for (Option option : options) {
+			if (option.getName().equals("Generate debug sections")) {
+				option.setValue(true);
+			}
+		}
+
+		File exportedFile = exportObjectFile(set, exporter, options);
+		ElfObjectFile exported = new ElfObjectFile(exportedFile);
+
+		byte[] debugAbbrev = exported.getSectionBytes(".debug_abbrev");
+		byte[] debugInfo = exported.getSectionBytes(".debug_info");
+		byte[] debugStr = exported.getSectionBytes(".debug_str");
+
+		assertTrue(debugAbbrev.length > 0);
+		assertTrue(debugInfo.length > 0);
+		assertTrue(debugStr.length > 0);
+
+		DwarfFile dwarf = new DwarfFile.Parser(ByteOrder.LITTLE_ENDIAN, debugAbbrev, debugInfo)
+				.setDebugStr(debugStr)
+				.parse();
+		assertTrue(!dwarf.getDebugInfo().getCompilationUnits().isEmpty());
+		assertArrayTypeEncoding(dwarf, "s_ascii_properties", "ascii_property", 10);
+
+		// Phase 1: Semantic analysis and gap detection
+		// Parse reference main.o DWARF
+		ElfFile referenceElf = new ElfFile.Parser(new FileInputStream(mainFile)).parse();
+		byte[] refDebugAbbrev = ((ElfProgBits) referenceElf.getSections()
+				.stream()
+				.filter(s -> s != null && s.getName().equals(".debug_abbrev"))
+				.findFirst()
+				.orElse(null))
+				.getBytes();
+		byte[] refDebugInfo = ((ElfProgBits) referenceElf.getSections()
+				.stream()
+				.filter(s -> s != null && s.getName().equals(".debug_info"))
+				.findFirst()
+				.orElse(null))
+				.getBytes();
+		byte[] refDebugStr = ((ElfProgBits) referenceElf.getSections()
+				.stream()
+				.filter(s -> s != null && s.getName().equals(".debug_str"))
+				.findFirst()
+				.orElse(null))
+				.getBytes();
+
+		DwarfFile referenceDwarf = new DwarfFile.Parser(ByteOrder.LITTLE_ENDIAN, refDebugAbbrev, refDebugInfo)
+				.setDebugStr(refDebugStr)
+				.parse();
+
+		// Run semantic analysis
+		DwarfSemanticAnalyzer refAnalyzer = new DwarfSemanticAnalyzer(referenceDwarf);
+		DwarfSemanticAnalyzer genAnalyzer = new DwarfSemanticAnalyzer(dwarf);
+
+		// Generate gap report
+		String gapReport = DwarfSemanticAnalyzer.compareSemantics(refAnalyzer, genAnalyzer);
+		assertFalse(gapReport.contains("has type in reference but NOT in generated"));
+		assertFalse(gapReport.contains("parameter"));
+		assertTrue(!genAnalyzer.getGlobals().isEmpty());
+		assertTrue(genAnalyzer.getGlobals().values()
+				.stream()
+				.filter(summary -> summary.hasTypeAttribute())
+				.count() > 0);
+		assertTrue(!genAnalyzer.getFunctions().isEmpty());
+		assertTrue(genAnalyzer.getFunctions().values()
+				.stream()
+				.filter(summary -> summary.hasTypeAttribute())
+				.count() > 0);
+		assertTrue(genAnalyzer.getFunctions().values()
+				.stream()
+				.allMatch(summary -> {
+					long parameterCount = summary.children().stream()
+						.filter(child -> child.tag() == DwarfTag.DW_TAG_formal_parameter)
+						.count();
+					long typedParameterCount = summary.children().stream()
+						.filter(child -> child.tag() == DwarfTag.DW_TAG_formal_parameter)
+						.filter(child -> child.hasTypeAttribute())
+						.count();
+					return parameterCount == typedParameterCount;
+				}));
+		DwarfSemanticAnalyzer.DIESummary isalnumSummary = genAnalyzer.getFunctions().get("isalnum");
+		assertTrue("Missing external function DIE for isalnum", isalnumSummary != null);
+		assertTrue("isalnum return type missing", isalnumSummary.hasTypeAttribute());
+		long isalnumParamCount = isalnumSummary.children().stream()
+				.filter(child -> child.tag() == DwarfTag.DW_TAG_formal_parameter)
+				.count();
+		long isalnumTypedParamCount = isalnumSummary.children().stream()
+				.filter(child -> child.tag() == DwarfTag.DW_TAG_formal_parameter)
+				.filter(child -> child.hasTypeAttribute())
+				.count();
+		assertTrue("isalnum parameter count mismatch", isalnumParamCount == 1);
+		assertTrue("isalnum parameter type missing", isalnumTypedParamCount == 1);
+		assertTrue(!genAnalyzer.getTypes().isEmpty());
+
+		System.out.println("=== DWARF Semantic Gap Analysis (I386) ===");
+		System.out.println(gapReport);
+		System.out.println("\n=== Generated DWARF Analysis ===");
+		System.out.println(genAnalyzer.diagnosticReport());
+		System.out.println("\n=== Reference DWARF Analysis ===");
+		System.out.println(refAnalyzer.diagnosticReport());
+	}
+
+	private static void assertArrayTypeEncoding(DwarfFile dwarf, String globalName,
+			String elementStructName, int expectedCount) {
+		DwarfDie variableDie = findNamedDie(dwarf, DwarfTag.DW_TAG_variable, globalName);
+		assertTrue("Missing variable DIE for " + globalName, variableDie != null);
+
+		DwarfReferenceValue arrayRef =
+			(DwarfReferenceValue) getAttributeValue(variableDie, DwarfAttributeName.DW_AT_type);
+		assertTrue("Variable type reference missing for " + globalName, arrayRef != null);
+
+		DwarfDie arrayDie = findDieByReferenceOffset(dwarf, arrayRef.offset());
+		assertTrue("Missing array DIE for " + globalName, arrayDie != null);
+		assertTrue("Expected array type DIE for " + globalName,
+			arrayDie.getTag() == DwarfTag.DW_TAG_array_type);
+
+		List<Long> arrayExtents = getArrayExtents(arrayDie);
+		assertTrue("Unexpected array dimension count for " + globalName,
+			arrayExtents.size() == 1);
+		assertTrue("Unexpected array extent for " + globalName,
+			arrayExtents.get(0) == expectedCount);
+
+		DwarfReferenceValue elementRef =
+			(DwarfReferenceValue) getAttributeValue(arrayDie, DwarfAttributeName.DW_AT_type);
+		assertTrue("Array element type missing for " + globalName, elementRef != null);
+
+		DwarfDie elementDie = findDieByReferenceOffset(dwarf, elementRef.offset());
+		assertTrue("Missing element type DIE for " + globalName, elementDie != null);
+		assertTrue("Expected struct element type for " + globalName,
+			elementDie.getTag() == DwarfTag.DW_TAG_structure_type);
+		assertTrue("Unexpected array element struct name for " + globalName,
+			elementStructName.equals(getNameValue(elementDie)));
+	}
+
+	private static DwarfDie findNamedDie(DwarfFile dwarf, DwarfTag tag, String name) {
+		for (DwarfCompilationUnit cu : dwarf.getDebugInfo().getCompilationUnits()) {
+			if (cu.getDies().isEmpty()) {
+				continue;
+			}
+			DwarfDie root = cu.getDies().get(0);
+			DwarfDie found = findNamedDieRecursive(root, tag, name);
+			if (found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	private static DwarfDie findNamedDieRecursive(DwarfDie die, DwarfTag tag, String name) {
+		if (die.getTag() == tag && name.equals(getNameValue(die))) {
+			return die;
+		}
+		for (DwarfDie child : die.getChildren()) {
+			DwarfDie found = findNamedDieRecursive(child, tag, name);
+			if (found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	private static DwarfDie findDieByOffset(DwarfFile dwarf, long offset) {
+		for (DwarfCompilationUnit cu : dwarf.getDebugInfo().getCompilationUnits()) {
+			if (cu.getDies().isEmpty()) {
+				continue;
+			}
+			DwarfDie found = findDieByOffsetRecursive(cu.getDies().get(0), offset);
+			if (found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	private static DwarfDie findDieByReferenceOffset(DwarfFile dwarf, long referenceOffset) {
+		DwarfDie die = findDieByOffset(dwarf, referenceOffset);
+		if (die != null) {
+			return die;
+		}
+
+		// Writer/reader conventions may differ on whether the CU length prefix is included.
+		if (referenceOffset >= Integer.BYTES) {
+			die = findDieByOffset(dwarf, referenceOffset - Integer.BYTES);
+			if (die != null) {
+				return die;
+			}
+		}
+
+		return findDieByOffset(dwarf, referenceOffset + Integer.BYTES);
+	}
+
+	private static DwarfDie findDieByOffsetRecursive(DwarfDie die, long offset) {
+		if (die.getOffset() == offset) {
+			return die;
+		}
+		for (DwarfDie child : die.getChildren()) {
+			DwarfDie found = findDieByOffsetRecursive(child, offset);
+			if (found != null) {
+				return found;
+			}
+		}
+		return null;
+	}
+
+	private static Object getAttributeValue(DwarfDie die, DwarfAttributeName attributeName) {
+		for (DwarfDieAttribute attribute : die.getAttributes()) {
+			if (attribute.attributeName() == attributeName) {
+				return attribute.value();
+			}
+		}
+		return null;
+	}
+
+	private static List<Long> getArrayExtents(DwarfDie arrayDie) {
+		List<Long> extents = new ArrayList<>();
+		for (DwarfDie child : arrayDie.getChildren()) {
+			if (child.getTag() != DwarfTag.DW_TAG_subrange_type) {
+				continue;
+			}
+			DwarfUnsignedValue upperBound =
+				(DwarfUnsignedValue) getAttributeValue(child, DwarfAttributeName.DW_AT_upper_bound);
+			assertTrue("Subrange upper bound missing", upperBound != null);
+			extents.add(upperBound.value() + 1);
+		}
+		return extents;
+	}
+
+	private static String getNameValue(DwarfDie die) {
+		Object name = getAttributeValue(die, DwarfAttributeName.DW_AT_name);
+		if (name instanceof DwarfStringReferenceValue referenceValue) {
+			return referenceValue.value();
+		}
+		if (name instanceof DwarfStringValue stringValue) {
+			return stringValue.value();
+		}
+		return name != null ? name.toString() : null;
+	}
+}
